@@ -1,0 +1,184 @@
+import pandas as pd
+import numpy as np
+from pymongo import MongoClient
+
+# 1. Load Dataset
+file_path = 'dirty_dataset_700x16.xlsx'
+sales_df = pd.read_excel(file_path)
+
+print("Rows:", sales_df.shape[0])
+print("Columns:", sales_df.shape[1])
+
+print("\nData Types:")
+print(sales_df.dtypes)
+
+# 2. Detect Missing Values
+print("\nMissing Values:")
+print(sales_df.isnull().sum())
+
+# 3. Handle Missing Values
+sales_df['Discounts'] = sales_df['Discounts'].fillna(0)
+sales_df['Discount Band'] = sales_df['Discount Band'].fillna('Unknown')
+
+print("\nMissing Values After Cleaning:")
+print(sales_df.isnull().sum())
+
+# 4. Detect Duplicate Rows
+duplicates = sales_df.duplicated()
+print("\nNumber of duplicate rows:", duplicates.sum())
+
+# 5. Standardize Country Values
+sales_df['Country'] = sales_df['Country'].replace('U.S.A', 'USA')
+
+print("\nUnique Countries:")
+print(sales_df['Country'].unique())
+
+# 6. Date Transformation
+sales_df['Date'] = pd.to_datetime(sales_df['Date'], errors='coerce')
+
+sales_df['new_year'] = sales_df['Date'].dt.year
+sales_df['new_month_number'] = sales_df['Date'].dt.month
+sales_df['new_month_name'] = sales_df['Date'].dt.month_name()
+
+# 7. Feature Engineering
+sales_df['Gross_Margin'] = sales_df['Profit'] / sales_df['Sales']
+
+sales_df['Discount_Percentage'] = (
+    sales_df['Discounts'] / sales_df['Gross Sales']
+)
+
+sales_df['Unit_Profit'] = (
+    sales_df['Profit'] / sales_df['Units Sold']
+)
+
+# 8. Validation Rules
+condition1 = (
+    sales_df['Sales']
+    != (sales_df['Gross Sales'] - sales_df['Discounts'])
+)
+
+condition2 = (
+    sales_df['Profit']
+    != (sales_df['Sales'] - sales_df['COGS'])
+)
+
+condition3 = sales_df['Units Sold'] <= 0
+
+condition4 = (
+    sales_df['Sale Price']
+    < sales_df['Manufacturing Price']
+)
+
+sales_df['Validation_Status'] = np.where(
+    condition1 | condition2 | condition3 | condition4,
+    'Invalid',
+    'Valid'
+)
+
+invalid_rows = sales_df[
+    sales_df['Validation_Status'] == 'Invalid'
+]
+
+invalid_rows.to_csv('invalid_records.csv', index=False)
+
+print("\nInvalid Rows:")
+print(invalid_rows.head())
+
+# 9. MongoDB Schema Preparation
+sales_df['financials'] = sales_df.apply(
+    lambda row: {
+        'Gross_Sales': row['Gross Sales'],
+        'Discounts': row['Discounts'],
+        'Sales': row['Sales'],
+        'COGS': row['COGS'],
+        'Profit': row['Profit'],
+        'Gross_Margin': row['Gross_Margin'],
+        'Discount_Percentage': row['Discount_Percentage'],
+        'Unit_Profit': row['Unit_Profit']
+    },
+    axis=1
+)
+
+# 10. Convert to JSON
+json_records = sales_df.to_dict(orient='records')
+
+print("\nFirst 3 JSON Records:")
+for record in json_records[:3]:
+    print(record)
+
+# 11. Insert Data into MongoDB
+client = MongoClient('mongodb://localhost:27017/')
+
+sales_db = client['SalesDB']
+
+cleaned_collection = sales_db['Sales_Cleaned']
+invalid_collection = sales_db['Sales_Invalid']
+
+cleaned_collection.insert_many(json_records)
+
+invalid_collection.insert_many(
+    invalid_rows.to_dict(orient='records')
+)
+
+print("\nData inserted successfully into MongoDB")
+
+# 12. Aggregation Pipelines
+pipeline1 = [
+    {
+        '$group': {
+            '_id': '$Year',
+            'Total_Net_Sales': {
+                '$sum': '$financials.Sales'
+            }
+        }
+    }
+]
+
+pipeline2 = [
+    {
+        '$group': {
+            '_id': '$Country',
+            'Total_Profit': {
+                '$sum': '$financials.Profit'
+            }
+        }
+    }
+]
+
+pipeline3 = [
+    {
+        '$group': {
+            '_id': '$Product',
+            'Total_Units_Sold': {
+                '$sum': '$Units Sold'
+            }
+        }
+    },
+    {
+        '$sort': {
+            'Total_Units_Sold': -1
+        }
+    },
+    {
+        '$limit': 5
+    }
+]
+
+pipeline4 = [
+    {
+        '$match': {
+            'Year': 2014
+        }
+    },
+    {
+        '$group': {
+            '_id': '$Month Name',
+            'Monthly_Gross_Sales': {
+                '$sum': '$financials.Gross_Sales'
+            }
+        }
+    }
+]
+
+print("\nMongoDB Aggregation Pipelines Prepared Successfully")
+
